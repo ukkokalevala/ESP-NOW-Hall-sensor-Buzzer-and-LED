@@ -1,0 +1,80 @@
+#include <ESP8266WiFi.h>
+extern "C" {
+  #include <espnow.h>
+}
+
+const int LED_PIN    = D5; // GPIO14
+const int BUZZER_PIN = D6; // GPIO12
+
+volatile uint8_t magnetState = 0;  // updated by ESP-NOW callback
+
+typedef struct {
+  uint8_t state;
+} payload_t;
+
+// Timing control for buzzer
+unsigned long lastTick = 0;
+const unsigned long tickInterval = 300; // ms between ticks
+bool buzzerOn = false;
+unsigned long buzzerStart = 0;
+const unsigned long tickLength = 80; // tick ON duration (ms)
+
+// Called when data is received
+void OnDataRecv(uint8_t *mac, uint8_t *data, uint8_t len) {
+  if (len < 1) return;
+  payload_t p;
+  memcpy(&p, data, min((int)len, (int)sizeof(p)));
+  magnetState = p.state;  // 1 = magnet near, 0 = far
+}
+
+void setupEspNow() {
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect();
+  if (esp_now_init() != 0) {
+    Serial.println("ESP-NOW init failed!");
+    return;
+  }
+  esp_now_set_self_role(ESP_NOW_ROLE_SLAVE);
+  esp_now_register_recv_cb(OnDataRecv);
+
+  // Add broadcast peer
+  const uint8_t BROADCAST_ADDR[] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+  esp_now_add_peer((uint8_t*)BROADCAST_ADDR, ESP_NOW_ROLE_CONTROLLER, WiFi.channel(), NULL, 0);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
+  digitalWrite(BUZZER_PIN, LOW);
+  setupEspNow();
+  Serial.println("Receiver ready (tick-tack mode)");
+}
+
+void loop() {
+  unsigned long now = millis();
+
+  if (magnetState == 1) {
+    digitalWrite(LED_PIN, HIGH);
+
+    // Start a tick every tickInterval
+    if (!buzzerOn && now - lastTick >= tickInterval) {
+      digitalWrite(BUZZER_PIN, HIGH);
+      buzzerOn = true;
+      buzzerStart = now;
+      lastTick = now;
+    }
+
+    // End tick after tickLength
+    if (buzzerOn && now - buzzerStart >= tickLength) {
+      digitalWrite(BUZZER_PIN, LOW);
+      buzzerOn = false;
+    }
+
+  } else {
+    digitalWrite(LED_PIN, LOW);
+    digitalWrite(BUZZER_PIN, LOW);
+    buzzerOn = false; // reset
+  }
+}
