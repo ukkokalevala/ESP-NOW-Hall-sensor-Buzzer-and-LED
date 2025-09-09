@@ -1,0 +1,67 @@
+// Sender: reads a digital hall sensor and sends state via ESP-NOW (broadcast)
+// Wiring: Hall OUT -> D2 (GPIO4)
+
+#include <ESP8266WiFi.h>
+extern "C" {
+  #include <espnow.h>
+}
+
+const uint8_t BROADCAST_ADDR[] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+const int HALL_PIN = D2; // D2 is GPIO4
+unsigned long lastSend = 0;
+const unsigned long SEND_INTERVAL_MS = 200; // safety min interval
+uint8_t lastState = 255; // unknown
+
+// Prepare a tiny payload
+typedef struct {
+  uint8_t state; // 0 or 1
+} payload_t;
+
+void OnDataSent(uint8_t *mac_addr, uint8_t status) {
+  // optional: debug
+  // Serial.printf("Sent to %02x:%02x:%02x:%02x:%02x:%02x status=%d\n",
+  //  mac_addr[0],mac_addr[1],mac_addr[2],mac_addr[3],mac_addr[4],mac_addr[5], status);
+}
+
+void setupEspNow() {
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(); // important
+  // initialize ESPNOW
+  if (esp_now_init() != 0) {
+    // failed
+    // Serial.println("esp_now init failed");
+    return;
+  }
+  esp_now_set_self_role(ESP_NOW_ROLE_CONTROLLER);
+
+  // add broadcast peer
+  esp_now_add_peer((uint8_t*)BROADCAST_ADDR, ESP_NOW_ROLE_COMBO, WiFi.channel(), NULL, 0);
+  esp_now_register_send_cb(OnDataSent);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(HALL_PIN, INPUT_PULLUP); // use internal pullup, invert if needed
+  setupEspNow();
+  delay(100);
+}
+
+void loop() {
+  uint8_t raw = digitalRead(HALL_PIN); // digital HIGH or LOW depending on sensor/pullup
+  // typical A3144 pulls low when magnet present => LOW = magnet present.
+  // We convert to a clean "1 = magnet close" logic:
+  uint8_t magnetClose = (raw == LOW) ? 1 : 0;
+
+  if (magnetClose != lastState && millis() - lastSend > SEND_INTERVAL_MS) {
+    payload_t p;
+    p.state = magnetClose;
+    // send as broadcast
+    esp_now_send((uint8_t*)BROADCAST_ADDR, (uint8_t*)&p, sizeof(p));
+    lastState = magnetClose;
+    lastSend = millis();
+    Serial.printf("Sent state=%d\n", magnetClose);
+  }
+
+  // small debounce / sample delay
+  delay(30);
+}
